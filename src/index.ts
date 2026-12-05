@@ -283,8 +283,10 @@ export interface SettingsField {
   required?: boolean
   /**
    * For a secret only: the settings it is bound to. A settings test uses the
-   * stored secret only while they keep their saved values. Empty means every
-   * other setting.
+   * stored secret only while they keep their saved values; empty means every
+   * other setting. A save that keeps the stored secret (placeholder or key
+   * left out) is refused while a listed setting changed; empty leaves saving
+   * unrestricted. A newly entered secret is always accepted.
    */
   bound_to?: string[]
 }
@@ -306,7 +308,11 @@ export interface SettingsSchema {
 export interface SettingsTestResult {
   ok: boolean
   message: string
-  /** The setting the plugin rejected, when it named one. */
+  /**
+   * The setting the plugin rejected, when it named one. When the host refused
+   * the test because a setting a secret is bound to changed, the secret to
+   * enter again.
+   */
   field?: string
 }
 
@@ -314,7 +320,11 @@ export interface SettingsTestResult {
 export interface SettingsPanelProps {
   /** The current values. A stored secret is the redaction placeholder. */
   settings: Record<string, unknown>
-  /** Stores new values and sends them to the process. */
+  /**
+   * Stores new values and sends them to the process. A save that keeps a
+   * stored secret while a setting its bound_to lists changed is refused, and
+   * Nginx UI shows the error, which names the secret.
+   */
   save: (settings?: Record<string, unknown>) => Promise<void>
   /**
    * Asks the plugin to test candidate settings without storing them. Leave a
