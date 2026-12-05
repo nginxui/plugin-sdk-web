@@ -281,12 +281,58 @@ export interface SettingsField {
   default?: unknown
   options?: SettingsOption[]
   required?: boolean
+  /**
+   * For a secret only: the settings it is bound to. A settings test uses the
+   * stored secret only while they keep their saved values; empty means every
+   * other setting. A save that keeps the stored secret (placeholder or key
+   * left out) is refused while a listed setting changed; empty leaves saving
+   * unrestricted. A newly entered secret is always accepted.
+   */
+  bound_to?: string[]
+}
+
+/** Declares that the plugin serves plugin.settings.test. */
+export interface SettingsTest {
+  /** 0 to 60 seconds. 0 or left out means 15. */
+  timeout_seconds?: number
 }
 
 export interface SettingsSchema {
   header?: string
   footer?: string
   settings: SettingsField[]
+  test?: SettingsTest
+}
+
+/** What a settings test tells the panel. It never carries the settings. */
+export interface SettingsTestResult {
+  ok: boolean
+  message: string
+  /**
+   * The setting the plugin rejected, when it named one. When the host refused
+   * the test because a setting a secret is bound to changed, the secret to
+   * enter again.
+   */
+  field?: string
+}
+
+/** The props Nginx UI passes to a component given to registerSettingsPanel. */
+export interface SettingsPanelProps {
+  /** The current values. A stored secret is the redaction placeholder. */
+  settings: Record<string, unknown>
+  /**
+   * Stores new values and sends them to the process. A save that keeps a
+   * stored secret while a setting its bound_to lists changed is refused, and
+   * Nginx UI shows the error, which names the secret.
+   */
+  save: (settings?: Record<string, unknown>) => Promise<void>
+  /**
+   * Asks the plugin to test candidate settings without storing them. Leave a
+   * secret as the placeholder to test with the stored one. Never rejects.
+   * Undefined when the manifest declares no settings_schema.test, or on a
+   * host without settings tests.
+   */
+  test?: (settings?: Record<string, unknown>) => Promise<SettingsTestResult>
 }
 
 export interface PluginRequirement {
