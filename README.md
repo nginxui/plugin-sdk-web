@@ -364,8 +364,11 @@ inside the host's iframe wrapper. Requires Nginx UI v3.2.0 or later:
 
 Since v3.2.0 a static page runs in a `sandbox="allow-scripts"` frame with an
 opaque origin: it cannot read host storage or cookies and never holds a
-session token. Every helper posts to `window.parent` with the target `*` and
-accepts only messages whose `event.source` is the parent.
+session token. The page URL still has the host's origin, because the host
+loads it from a relative path, so the helpers post to `window.parent` with the
+target `location.origin` and accept only messages whose `event.source` is the
+parent and whose `event.origin` is that origin. A foreign site that frames the
+page receives nothing, and `request()` then times out.
 
 ### `request()`
 
@@ -380,17 +383,17 @@ headers of its own, and bodies are JSON or text, never binary.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `method` | `GET` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`. |
-| `body` | none | Request body, sent as JSON (objects) or text (strings). |
-| `timeout` | `30000` | Milliseconds to wait for the reply; `0` waits forever. The host sets no deadline of its own. |
+| `body` | none | Request body: a JSON value or a string. Binary values such as `Blob` or `ArrayBuffer` are not supported. |
+| `timeout` | `30000` | Milliseconds to wait for the reply; `0` waits forever, and values above 2147483647 are capped there. The host sets no deadline of its own. |
 
 A `PageHttpError` carries `reason`, plus `status` and `data` when the plugin
 answered:
 
 | `reason` | When |
 | --- | --- |
-| `host` | The host replied `ok: false`: a non-2xx status (with the plugin's error body in `data`), a refused path or method, the plugin is not loaded, or a redirect that left the plugin's endpoints. `message` is the host's `error` text. |
+| `host` | The host replied `ok: false`: a non-2xx status (with the plugin's error body in `data`), a network error with no response (no `status`), a refused path or method, the plugin is not loaded, or a redirect that left the plugin's endpoints. `message` is the host's `error` text. |
 | `timeout` | No reply within `timeout`. An Nginx UI older than v3.2.0 does not know `nginx-ui:http` and never replies. |
-| `send` | The message could not be posted: the page is not in a frame, or `body` cannot be cloned. |
+| `send` | The message could not be posted: the page is not in a frame, the options are invalid, or `body` cannot be cloned. |
 
 ```js
 try {
@@ -414,7 +417,7 @@ that data from an HTTP endpoint of its own plugin instead. Set
 `min_nginx_ui_version` to `3.2.0` in `plugin.json` and raise the plugin's
 major version.
 
-The built file is `dist/page.js`, about 2 KB (1 KB gzipped) with no
+The built file is `dist/page.js`, about 2.4 KB (1.1 KB gzipped) with no
 dependencies.
 
 ## Development

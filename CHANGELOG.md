@@ -12,9 +12,10 @@ Requires Nginx UI v3.2.0 or later for zero-build iframe pages
   used to wait forever in a sandboxed page. Call the plugin's HTTP endpoints
   with `request()` instead. The export stays so existing imports still
   compile.
-- `requestTheme()` and `watchTheme()` post to the parent with the target `*`
-  and accept only messages whose `event.source` is the parent, as the sandboxed
-  page has an opaque origin.
+- `requestTheme()` and `watchTheme()` now accept only messages whose
+  `event.source` is the parent frame and whose `event.origin` is the page
+  URL's origin, the origin they already post to. Theme messages from any
+  other window or origin are ignored.
 
 ### Added
 

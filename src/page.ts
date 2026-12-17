@@ -5,8 +5,10 @@
  * a static HTML page, with no bundler involved.
  *
  * Since Nginx UI v3.2.0 a page runs in a `sandbox="allow-scripts"` frame with
- * an opaque origin. It posts to its parent with the target `*` and accepts
- * only messages whose `event.source` is the parent.
+ * an opaque origin. Its URL still has the host's origin, because the host
+ * loads it from a relative path, so messages target `location.origin`: a
+ * foreign site that frames the page receives nothing. Only messages from the
+ * parent frame with that origin are accepted.
  */
 
 export type Theme = 'light' | 'dark'
@@ -17,12 +19,16 @@ export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 export interface RequestOptions {
   /** HTTP method, `GET` when omitted. */
   method?: HttpMethod
-  /** Request body: a value the host can send as JSON or text. */
+  /**
+   * Request body. The host forwards it with axios, so send a JSON value or a
+   * string: binary values such as Blob or ArrayBuffer are not supported.
+   */
   body?: unknown
   /**
    * Milliseconds to wait for the host's reply before rejecting with a
    * `PageHttpError` whose `reason` is `timeout`. Defaults to 30000; `0` waits
-   * forever. The host itself sets no deadline.
+   * forever. Larger values are capped at 2147483647, the most `setTimeout`
+   * accepts. The host itself sets no deadline.
    */
   timeout?: number
 }
@@ -40,8 +46,8 @@ export interface HttpResponse<T = unknown> {
  *   endpoints, a network error);
  * - `timeout`: no reply within `timeout`, for example from a host older than
  *   v3.2.0, which does not know `nginx-ui:http`;
- * - `send`: the message could not be posted (no parent frame, or a body that
- *   cannot be cloned).
+ * - `send`: the message could not be posted (no parent frame, invalid
+ *   options, or a body that cannot be cloned).
  */
 export type PageHttpErrorReason = 'host' | 'timeout' | 'send'
 
@@ -74,15 +80,20 @@ interface HttpReply {
 }
 
 const DEFAULT_TIMEOUT = 30000
+const MAX_TIMEOUT = 2147483647
 
-/** True for a message the parent frame posted, never one from another window. */
+/** True for a message the Nginx UI frame around the page posted. */
 function fromParent(event: MessageEvent): boolean {
-  return event.source === window.parent
+  return event.source === window.parent && event.origin === location.origin
 }
 
-/** The page's origin is opaque, so there is no address to target but `*`. */
+/**
+ * `self.origin` is opaque in the sandbox, but `location.origin` is the origin
+ * of the page URL, which is the host's own: a parent on any other origin never
+ * receives the message.
+ */
 function postToParent(message: unknown) {
-  window.parent.postMessage(message, '*')
+  window.parent.postMessage(message, location.origin)
 }
 
 function isThemeMessage(data: unknown): data is ThemeMessage {
@@ -122,12 +133,15 @@ const idPrefix = `sdk-${Math.random().toString(36).slice(2, 10)}-`
  * Resolves with the status and body of a 2xx answer and rejects with a
  * `PageHttpError` otherwise.
  */
-export function request<T = unknown>(path: string, options: RequestOptions = {}): Promise<HttpResponse<T>> {
-  const { body, timeout = DEFAULT_TIMEOUT } = options
-  const method = (options.method ?? 'GET').toUpperCase()
-  const id = idPrefix + ++lastId
-
+export function request<T = unknown>(path: string, options?: RequestOptions): Promise<HttpResponse<T>> {
   return new Promise((resolve, reject) => {
+    const { method: rawMethod = 'GET', body, timeout = DEFAULT_TIMEOUT } = options ?? {}
+    if (typeof rawMethod !== 'string' || typeof timeout !== 'number' || !(timeout >= 0)) {
+      reject(new PageHttpError('request() needs a string method and a timeout of 0 or more milliseconds.', 'send'))
+      return
+    }
+    const method = rawMethod.toUpperCase()
+    const id = idPrefix + ++lastId
     let timer: ReturnType<typeof setTimeout> | undefined
 
     function settle() {
@@ -157,7 +171,7 @@ export function request<T = unknown>(path: string, options: RequestOptions = {})
       timer = setTimeout(() => {
         settle()
         reject(new PageHttpError(`No reply to ${method} ${path} within ${timeout} ms; nginx-ui:http needs Nginx UI v3.2.0 or later.`, 'timeout'))
-      }, timeout)
+      }, Math.min(timeout, MAX_TIMEOUT))
     }
 
     try {

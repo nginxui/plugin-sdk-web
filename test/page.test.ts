@@ -1,17 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { PageHttpError, request, requestTheme, requestToken, watchTheme } from '../src/page'
 
-type Listener = (event: { data: unknown, source: unknown }) => void
+type Listener = (event: { data: unknown, source: unknown, origin: string }) => void
+
+const HOST_ORIGIN = 'https://nginx-ui.example'
 
 interface FakeHost {
   /** Messages the page posted to its parent, with their target origin. */
   posted: { message: any, target: string }[]
-  /** Delivers a message to the page as if `source` posted it. */
-  deliver: (data: unknown, source?: unknown) => void
+  /** Delivers a message to the page as if `source` on `origin` posted it. */
+  deliver: (data: unknown, source?: unknown, origin?: string) => void
   listenerCount: () => number
 }
 
-const globalScope = globalThis as unknown as { window?: unknown, document?: unknown }
+const globalScope = globalThis as unknown as { window?: unknown, document?: unknown, location?: unknown }
 
 let host: FakeHost
 let parentWindow: { postMessage: (message: unknown, target: string) => void }
@@ -41,6 +43,8 @@ function installWindow(options: { framed?: boolean } = {}) {
   }
   pageWindow.parent = options.framed === false ? pageWindow : parentWindow
   globalScope.window = pageWindow
+  // The sandboxed page's URL keeps the host origin; only self.origin is opaque.
+  globalScope.location = { origin: HOST_ORIGIN }
   dataTheme = undefined
   globalScope.document = {
     documentElement: {
@@ -52,9 +56,9 @@ function installWindow(options: { framed?: boolean } = {}) {
   }
   host = {
     posted,
-    deliver: (data, source = parentWindow) => {
+    deliver: (data, source = parentWindow, origin = HOST_ORIGIN) => {
       for (const listener of [...listeners])
-        listener({ data, source })
+        listener({ data, source, origin })
     },
     listenerCount: () => listeners.size,
   }
@@ -72,6 +76,7 @@ beforeEach(() => installWindow())
 afterEach(() => {
   delete globalScope.window
   delete globalScope.document
+  delete globalScope.location
 })
 
 describe('requestToken', () => {
@@ -84,10 +89,10 @@ describe('requestToken', () => {
 })
 
 describe('request', () => {
-  it('posts the nginx-ui:http message to the parent with target *', () => {
-    void request('/status?verbose=1', { method: 'POST', body: { a: 1 } }).catch(() => {})
+  it('posts the nginx-ui:http message to the parent on the page origin', () => {
+    void request('/status?verbose=1', { method: 'POST', body: { a: 1 }, timeout: 0 }).catch(() => {})
     const sent = host.posted[0]
-    expect(sent.target).toBe('*')
+    expect(sent.target).toBe(HOST_ORIGIN)
     expect(sent.message).toEqual({
       type: 'nginx-ui:http',
       id: sent.message.id,
@@ -100,9 +105,9 @@ describe('request', () => {
   })
 
   it('defaults to GET and upper-cases the method', () => {
-    void request('/a').catch(() => {})
+    void request('/a', { timeout: 0 }).catch(() => {})
     expect(lastHttpRequest().method).toBe('GET')
-    void request('/b', { method: 'delete' as never }).catch(() => {})
+    void request('/b', { method: 'delete' as never, timeout: 0 }).catch(() => {})
     expect(lastHttpRequest().method).toBe('DELETE')
   })
 
@@ -153,6 +158,7 @@ describe('request', () => {
     const pending = request('/status', { timeout: 0 })
     const { id } = lastHttpRequest()
     host.deliver({ type: 'nginx-ui:http', id, ok: true, status: 200, data: 'forged' }, {})
+    host.deliver({ type: 'nginx-ui:http', id, ok: true, status: 200, data: 'foreign' }, parentWindow, 'https://evil.example')
     host.deliver({ type: 'nginx-ui:http', id: `${id}x`, ok: true, status: 200, data: 'other' })
     host.deliver({ type: 'nginx-ui:theme', id, ok: true, theme: 'dark' })
     host.deliver({ type: 'nginx-ui:http', id, method: 'GET', path: '/status' })
@@ -186,6 +192,27 @@ describe('request', () => {
     expect(host.listenerCount()).toBe(0)
   })
 
+  it('rejects invalid options instead of throwing', async () => {
+    for (const options of [{ method: 1 }, { timeout: -1 }, { timeout: Number.NaN }, { timeout: '5' }]) {
+      const error = await request('/x', options as never).catch(e => e)
+      expect(error).toBeInstanceOf(PageHttpError)
+      expect(error.reason).toBe('send')
+    }
+    expect(host.posted).toEqual([])
+    expect(host.listenerCount()).toBe(0)
+  })
+
+  it('caps a timeout above the setTimeout range instead of firing at once', async () => {
+    const pending = request('/slow', { timeout: 2 ** 31 })
+    const { id } = lastHttpRequest()
+    let settled = false
+    void pending.finally(() => { settled = true })
+    await Bun.sleep(20)
+    expect(settled).toBe(false)
+    host.deliver({ type: 'nginx-ui:http', id, ok: true, status: 200, data: 'done' })
+    expect(await pending).toEqual({ status: 200, data: 'done' })
+  })
+
   it('rejects outside a frame instead of messaging itself', async () => {
     installWindow({ framed: false })
     const error = await request('/x').catch(e => e)
@@ -196,10 +223,11 @@ describe('request', () => {
 })
 
 describe('theme', () => {
-  it('requestTheme posts with target * and applies the parent reply', async () => {
+  it('requestTheme posts to the page origin and applies the parent reply', async () => {
     const pending = requestTheme()
-    expect(host.posted).toEqual([{ message: { type: 'nginx-ui:theme' }, target: '*' }])
+    expect(host.posted).toEqual([{ message: { type: 'nginx-ui:theme' }, target: HOST_ORIGIN }])
     host.deliver({ type: 'nginx-ui:theme', theme: 'light' }, {})
+    host.deliver({ type: 'nginx-ui:theme', theme: 'light' }, parentWindow, 'https://evil.example')
     host.deliver({ type: 'nginx-ui:theme', theme: 'dark' })
     expect(await pending).toBe('dark')
     expect(dataTheme).toBe('dark')
@@ -210,6 +238,7 @@ describe('theme', () => {
     const stop = watchTheme(theme => seen.push(theme))
     host.deliver({ type: 'nginx-ui:theme', theme: 'dark' })
     host.deliver({ type: 'nginx-ui:theme', theme: 'light' }, {})
+    host.deliver({ type: 'nginx-ui:theme', theme: 'light' }, parentWindow, 'null')
     host.deliver({ type: 'nginx-ui:theme', theme: 'blue' })
     stop()
     host.deliver({ type: 'nginx-ui:theme', theme: 'light' })
