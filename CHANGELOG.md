@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-17
 
 `request()` in `@nginxui/plugin-sdk/page` requires Nginx UI v3.2.0 or later.
 The theme helpers keep working on earlier versions.
