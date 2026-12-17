@@ -235,6 +235,61 @@ export interface SharedUI {
   listDnsCredentials?: () => Promise<DnsCredentialSummary[]>
 }
 
+/**
+ * `echarts/core` as the host lends it. Only the members a chart needs are
+ * spelled out; the rest of the core API (`registerMap`, `registerTheme`,
+ * `graphic`, ...) is there as well. For the full echarts types, cast to
+ * `typeof import('echarts/core')` with echarts installed as a dev dependency.
+ */
+export interface SharedEchartsCore {
+  // Methods rather than function properties, so the real
+  // `typeof import('echarts/core')` stays assignable to this type.
+  /** Registers charts, components and renderers. Only adds, so it can be called again. */
+  use(extensions: unknown): void
+  /** Creates a chart instance on a DOM element. */
+  init(dom?: HTMLElement | null, theme?: string | object | null, opts?: Record<string, unknown>): unknown
+  /** Registers a map for MapChart. Prefix the name with your plugin id: the registry is shared with the host. */
+  registerMap(mapName: string, geoJson: unknown, specialAreas?: unknown): void
+  /** Registers a theme. Prefix the name with your plugin id: the registry is shared with the host. */
+  registerTheme(name: string, theme: object): void
+  [key: string]: unknown
+}
+
+/**
+ * The chart types, components and renderers the host shares today: the ones
+ * it draws its own charts with. A later host may change these lists, so a
+ * member can be missing at runtime. Mirrors app/src/plugin/echartsModules.ts.
+ */
+export type SharedEchartsChart = 'BarChart' | 'GaugeChart' | 'LineChart' | 'MapChart'
+export type SharedEchartsComponent = 'GridComponent' | 'LegendComponent' | 'TitleComponent' | 'TooltipComponent' | 'VisualMapComponent'
+export type SharedEchartsRenderer = 'CanvasRenderer'
+
+/** Named modules of one kind; any name may be missing on another host version. */
+export type SharedEchartsModules<Name extends string> = Readonly<Partial<Record<Name, unknown>> & Record<string, unknown>>
+
+/**
+ * What `loadEcharts()` resolves with: the modular ECharts build and
+ * vue-echarts the host draws its own charts with. `charts`, `components` and
+ * `renderers` hold only what the host registers itself, and a later host may
+ * change that list, so check a member before passing it to `core.use`.
+ */
+export interface SharedEcharts {
+  /** `echarts/core`. */
+  core: SharedEchartsCore
+  /** Chart types, see `SharedEchartsChart`. */
+  charts: SharedEchartsModules<SharedEchartsChart>
+  /** Components, see `SharedEchartsComponent`. */
+  components: SharedEchartsModules<SharedEchartsComponent>
+  /** Renderers, see `SharedEchartsRenderer`. */
+  renderers: SharedEchartsModules<SharedEchartsRenderer>
+  /** `vue-echarts`, marked as an ES module: `default` is the `VChart` component. */
+  vueEcharts: {
+    readonly __esModule: true
+    readonly default: Component
+    readonly [key: string]: unknown
+  }
+}
+
 /** Module instances the host shares with plugin bundles. Never ship your own copy of these. */
 export interface SharedRuntime {
   vue: unknown
@@ -252,6 +307,17 @@ export interface SharedRuntime {
   http: CoreHttpClient
   /** Resolved versions of the shared libraries, keyed by package name. */
   versions: Record<string, string>
+  /**
+   * Loads the host ECharts and vue-echarts on first call and resolves with the
+   * same object on every call; a failed load is tried again on the next call.
+   * Nginx UI v3.2.0 or later, absent before, so check it before use.
+   */
+  loadEcharts?: () => Promise<SharedEcharts>
+  /**
+   * What `loadEcharts` resolved with, undefined until then. A chunk built with
+   * the Vite preset's `sharedEcharts` maps its ECharts imports onto it.
+   */
+  echarts?: SharedEcharts
   /** Host dialogs, absent on hosts that predate them. */
   ui?: SharedUI
 }

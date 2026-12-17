@@ -105,4 +105,52 @@ const list = shared.http.get('/dns_credentials')
 export { list }
 `)).toEqual([])
   })
+  it('shared.loadEcharts is optional and resolves with the lent ECharts', () => {
+    expect(diagnose(`import type { SharedEcharts, SharedRuntime } from '../src/index'
+declare const shared: SharedRuntime
+async function draw(el: HTMLElement) {
+  if (!shared.loadEcharts)
+    return
+  const { core, charts, components, renderers, vueEcharts } = await shared.loadEcharts()
+  if (charts.LineChart)
+    core.use([charts.LineChart, components.GridComponent, renderers.CanvasRenderer])
+  core.init(el, 'dark')
+  const VChart: unknown = vueEcharts.default
+  const esModule: true = vueEcharts.__esModule
+  const loaded: SharedEcharts | undefined = shared.echarts
+  return [VChart, esModule, loaded, core.registerMap]
+}
+export { draw }
+`)).toEqual([])
+  })
+
+  it('shared.loadEcharts must be checked before use', () => {
+    expect(diagnose(`import type { SharedRuntime } from '../src/index'
+declare const shared: SharedRuntime
+const pending = shared.loadEcharts()
+export { pending }
+`)).not.toEqual([])
+  })
+
+  it('names the shared chart types and still reads others', () => {
+    expect(diagnose(`import type { SharedEcharts, SharedEchartsChart } from '../src/index'
+declare const echarts: SharedEcharts
+const name: SharedEchartsChart = 'LineChart'
+const line: unknown = echarts.charts[name]
+const other: unknown = echarts.charts.PieChart
+echarts.core.registerMap('com.example.plugin.world', {})
+export { line, other }
+`)).toEqual([])
+    expect(diagnose(`import type { SharedEchartsChart } from '../src/index'
+const name: SharedEchartsChart = 'NotAChart'
+export { name }
+`)).not.toEqual([])
+  })
+
+  it('the lent ECharts cannot be replaced', () => {
+    expect(diagnose(`import type { SharedEcharts } from '../src/index'
+declare const echarts: SharedEcharts
+echarts.charts.LineChart = {}
+`)).not.toEqual([])
+  })
 })
