@@ -2,7 +2,8 @@
  * Vite preset for building an NGINX UI plugin webapp bundle: one IIFE, vue /
  * vue-router / pinia / antdv-next / @antdv-next/icons / @vueuse/core /
  * vue3-gettext / @uozi-admin/request externalized onto window.NginxUI.shared,
- * a single style.css, and a generated manifest.webapp.json next to it.
+ * a single style.css, and a generated manifest.webapp.json next to it. Chunks
+ * can opt in to the ECharts the host lends with loadEcharts (sharedEcharts).
  *
  * `vite` is a type-only import here: this module runs inside vite.config.ts,
  * which already has vite in scope, so it is a peer dependency, not a bundled one.
@@ -10,7 +11,7 @@
 import type { Plugin, UserConfig } from 'vite'
 import fs from 'node:fs'
 import path from 'node:path'
-import { buildSharedManifest } from './shared-range'
+import { buildSharedManifest, parseSemver } from './shared-range'
 
 /** Package name -> window.NginxUI.shared key. Matches app/src/plugin/shared.ts. */
 export const SHARED_EXTERNALS: Record<string, string> = {
@@ -28,6 +29,67 @@ export const SHARED_EXTERNALS: Record<string, string> = {
 /** Libraries the host reports in window.NginxUI.shared.versions, checked at load time. */
 const VERSIONED_LIBS = ['vue', 'vue-router', 'pinia', 'antdv-next', '@vueuse/core']
 
+/**
+ * ECharts entry points the host lends on demand (Nginx UI v3.2.0 or later),
+ * keyed by package name, with the member of the object that
+ * `window.NginxUI.shared.loadEcharts()` resolves with. The host also publishes
+ * that object as `window.NginxUI.shared.echarts` once it resolved, and a chunk
+ * built with `sharedEcharts` reads it from there. Matches
+ * app/src/plugin/echarts.ts.
+ */
+export const SHARED_ECHARTS_MODULES: Readonly<Record<string, string>> = {
+  'echarts/core': 'core',
+  'echarts/charts': 'charts',
+  'echarts/components': 'components',
+  'echarts/renderers': 'renderers',
+  'vue-echarts': 'vueEcharts',
+}
+
+/**
+ * `vue-echarts` is not an external but a module the chunk build generates,
+ * reading `default` explicitly. An external default import depends on the
+ * bundler's interop: Rollup takes the whole object unless `interop` is
+ * `auto`, and Rolldown ignores `__esModule` when the importer is Node-style
+ * ESM (a package with `"type": "module"`).
+ */
+const VUE_ECHARTS_ID = '\0nginx-ui-shared-echarts:vue-echarts'
+
+/** The named exports of vue-echarts 8, besides the default `VChart`. */
+const VUE_ECHARTS_NAMED_EXPORTS = ['THEME_KEY', 'INIT_OPTIONS_KEY', 'UPDATE_OPTIONS_KEY', 'LOADING_OPTIONS_KEY']
+
+const VUE_ECHARTS_MODULE = [
+  'const m = window.NginxUI.shared.echarts.vueEcharts',
+  'export default m.default',
+  ...VUE_ECHARTS_NAMED_EXPORTS.map(name => `export const ${name} = m.${name}`),
+  '',
+].join('\n')
+
+/** The ECharts entry points a chunk built with `sharedEcharts` keeps external. */
+const ECHARTS_EXTERNALS = Object.keys(SHARED_ECHARTS_MODULES).filter(pkg => pkg !== 'vue-echarts')
+
+/**
+ * The oldest echarts and vue-echarts a host that shares them runs: the
+ * versions Nginx UI first shared them with, which the dependency ranges of
+ * Nginx UI v3.2.0 (`^6.1.0`, `^8.3.2` or later) include. The manifest ranges
+ * start here when neither package is installed nor declared in the project,
+ * and cover every later minor of the same major, so vue-echarts 8.4 too.
+ */
+export const SHARED_ECHARTS_MIN_VERSIONS: Readonly<Record<'echarts' | 'vue-echarts', string>> = {
+  'echarts': '6.1.0',
+  'vue-echarts': '8.3.2',
+}
+
+/**
+ * True for `echarts`, `vue-echarts`, `zrender` (the renderer echarts ships
+ * with) and every subpath of them.
+ */
+function isEchartsImport(id: string): boolean {
+  return /^(?:(?:vue-)?echarts|zrender)(?:\/|$)/.test(id)
+}
+
+/** Points at `import type`, since a type-only import written without it may still reach the bundler. */
+const TYPE_IMPORT_HINT = 'For types only, write `import type { ... }`.'
+
 export interface NginxUiPluginOptions {
   /** Plugin id from plugin.json, e.g. "com.nginxui.dns01". */
   id: string
@@ -43,6 +105,15 @@ export interface NginxUiPluginOptions {
   outDir?: string
   /** Project root to resolve node_modules and package.json from. Default the Vite root. */
   root?: string
+  /**
+   * Declares the `echarts` and `vue-echarts` ranges in manifest.webapp.json,
+   * for a plugin whose chunks are built with `sharedEcharts`. Nginx UI before
+   * v3.2.0 then skips the bundle instead of failing when a chart opens. The
+   * entry itself cannot import ECharts with this set: the host lends it only
+   * after `loadEcharts()` resolved, so the build fails on such an import.
+   * Default false.
+   */
+  sharedEcharts?: boolean
 }
 
 function sanitizeName(id: string): string {
@@ -52,6 +123,12 @@ function sanitizeName(id: string): string {
 function sharedGlobals(): Record<string, string> {
   return Object.fromEntries(
     Object.entries(SHARED_EXTERNALS).map(([pkg, key]) => [pkg, `window.NginxUI.shared.${key}`]),
+  )
+}
+
+function echartsGlobals(): Record<string, string> {
+  return Object.fromEntries(
+    ECHARTS_EXTERNALS.map(pkg => [pkg, `window.NginxUI.shared.echarts.${SHARED_ECHARTS_MODULES[pkg]}`]),
   )
 }
 
@@ -87,13 +164,24 @@ function readDeclaredRange(root: string, pkg: string): string | null {
   }
 }
 
-/** Resolves the version of every shared library the manifest cares about. */
-export function resolveSharedVersions(root: string): Record<string, string> {
+/**
+ * Resolves the version of every shared library the manifest cares about.
+ * `echarts` and `vue-echarts` are listed only with `sharedEcharts`, falling
+ * back to the versions the first host that shares them ships.
+ */
+export function resolveSharedVersions(root: string, options: { sharedEcharts?: boolean } = {}): Record<string, string> {
   const versions: Record<string, string> = {}
   for (const pkg of VERSIONED_LIBS) {
     const version = readInstalledVersion(root, pkg) ?? readDeclaredRange(root, pkg)
     if (version)
       versions[pkg] = version
+  }
+  if (options.sharedEcharts) {
+    for (const [pkg, minimum] of Object.entries(SHARED_ECHARTS_MIN_VERSIONS)) {
+      const version = readInstalledVersion(root, pkg) ?? readDeclaredRange(root, pkg)
+      // A tag or workspace range (`latest`, `workspace:*`) says nothing usable.
+      versions[pkg] = version && parseSemver(version) ? version : minimum
+    }
   }
   return versions
 }
@@ -110,6 +198,20 @@ export function nginxUiPlugin(options: NginxUiPluginOptions): Plugin {
   return {
     name: 'nginx-ui-plugin-sdk',
     apply: 'build',
+
+    ...(options.sharedEcharts
+      ? {
+          resolveId: {
+            order: 'pre' as const,
+            handler(source: string) {
+              if (isEchartsImport(source)) {
+                this.error(`the entry imports "${source}", but the host lends ECharts only after loadEcharts() resolved. Import it in a chunk built with sharedEcharts and load that chunk after loadEcharts(). ${TYPE_IMPORT_HINT}`)
+              }
+              return null
+            },
+          },
+        }
+      : {}),
 
     config(config) {
       projectRoot = options.root ?? config.root ?? projectRoot
@@ -141,10 +243,18 @@ export function nginxUiPlugin(options: NginxUiPluginOptions): Plugin {
       // inside the plugin repository, so the manifest paths read
       // "webapp/dist/main.js" the way nginx-ui expects, without hardcoding it.
       const projectDirName = path.basename(projectRoot)
+      const versions = resolveSharedVersions(projectRoot, { sharedEcharts: options.sharedEcharts })
+      if (options.sharedEcharts) {
+        for (const [pkg, minimum] of Object.entries(SHARED_ECHARTS_MIN_VERSIONS)) {
+          const major = parseSemver(versions[pkg])?.major
+          if (major !== parseSemver(minimum)?.major)
+            this.warn(`${pkg}@${versions[pkg]} is installed, but the host shares ${pkg} ${parseSemver(minimum)?.major}.x: no host will load this bundle. Install ${pkg}@^${minimum}.`)
+        }
+      }
       const manifest: Record<string, unknown> = {
         bundle_path: `${projectDirName}/${outDir}/main.js`,
         style_path: `${projectDirName}/${outDir}/style.css`,
-        shared: buildSharedManifest(resolveSharedVersions(projectRoot)),
+        shared: buildSharedManifest(versions),
       }
       if (options.chunks?.length) {
         manifest.chunks = Object.fromEntries(
@@ -172,6 +282,17 @@ export interface NginxUiChunkOptions {
   outDir?: string
   /** Project root. Default the Vite root. */
   root?: string
+  /**
+   * Maps `echarts/core`, `echarts/charts`, `echarts/components`,
+   * `echarts/renderers` and `vue-echarts` onto the ECharts the host lends,
+   * `window.NginxUI.shared.echarts`, instead of bundling them. Needs Nginx UI
+   * v3.2.0 or later, and the entry has to await
+   * `window.NginxUI.shared.loadEcharts()` before it loads the chunk. Any other
+   * `echarts` import fails the build: the host shares nothing else. Set
+   * `sharedEcharts` on the entry's `nginxUiPlugin` as well to declare the
+   * versions. Default false.
+   */
+  sharedEcharts?: boolean
 }
 
 /** Output path of a chunk below the output directory. */
@@ -195,7 +316,7 @@ interface BundleFile {
  */
 export function finishChunkBundle(
   bundle: Record<string, BundleFile>,
-  options: { id: string, name: string, globalName: string },
+  options: { id: string, name: string, globalName: string, sharedEcharts?: boolean },
 ): void {
   const chunk = Object.values(bundle).find(file => file.type === 'chunk')
   if (!chunk || chunk.code === undefined)
@@ -212,8 +333,13 @@ export function finishChunkBundle(
   const style = css
     ? `(function(){var s=document.createElement('style');s.setAttribute('data-nginx-ui-chunk',${JSON.stringify(`${options.id}:${options.name}`)});s.textContent=${JSON.stringify(css)};document.head.appendChild(s)})();\n`
     : ''
+  // The ECharts imports read window.NginxUI.shared.echarts as soon as the
+  // script runs. Fail with the reason rather than a TypeError when it is not there.
+  const requireEcharts = options.sharedEcharts
+    ? `if(!(window.NginxUI&&window.NginxUI.shared&&window.NginxUI.shared.echarts))throw new Error(${JSON.stringify(`[${options.id}] chunk "${options.name}" uses the shared ECharts: await window.NginxUI.shared.loadEcharts() before loading it (Nginx UI v3.2.0 or later)`)});\n`
+    : ''
   const register = `\nwindow.NginxUI.registerChunk(${JSON.stringify(options.id)},${JSON.stringify(options.name)},${options.globalName});\n`
-  chunk.code = `${style}${chunk.code}${register}`
+  chunk.code = `${requireEcharts}${style}${chunk.code}${register}`
 }
 
 /**
@@ -228,6 +354,7 @@ export function nginxUiChunkPlugin(options: NginxUiChunkOptions): Plugin {
 
   const outDir = options.outDir ?? 'dist'
   const globalName = `NginxUIChunk_${sanitizeName(options.id)}_${sanitizeName(options.name)}`
+  const sharedEcharts = options.sharedEcharts === true
   let projectRoot = options.root ?? process.cwd()
 
   return {
@@ -235,6 +362,31 @@ export function nginxUiChunkPlugin(options: NginxUiChunkOptions): Plugin {
     apply: 'build',
     // Runs after the css plugin emitted the stylesheet.
     enforce: 'post',
+
+    ...(sharedEcharts
+      ? {
+          // Externals never reach resolveId, so this sees `vue-echarts` and
+          // the ECharts imports the host does not lend, e.g. the full
+          // `echarts` build.
+          resolveId: {
+            order: 'pre' as const,
+            handler(source: string) {
+              if (source === 'vue-echarts')
+                return VUE_ECHARTS_ID
+              if (isEchartsImport(source)) {
+                this.error(`chunk "${options.name}" imports "${source}", which the host does not share. With sharedEcharts, import only ${Object.keys(SHARED_ECHARTS_MODULES).join(', ')}. ${TYPE_IMPORT_HINT}`)
+              }
+              return null
+            },
+          },
+          load: {
+            order: 'pre' as const,
+            handler(id: string) {
+              return id === VUE_ECHARTS_ID ? VUE_ECHARTS_MODULE : null
+            },
+          },
+        }
+      : {}),
 
     config(config) {
       projectRoot = options.root ?? config.root ?? projectRoot
@@ -252,9 +404,11 @@ export function nginxUiChunkPlugin(options: NginxUiChunkOptions): Plugin {
             cssFileName: options.name,
           },
           rollupOptions: {
-            external: Object.keys(SHARED_EXTERNALS),
+            external: sharedEcharts
+              ? [...Object.keys(SHARED_EXTERNALS), ...ECHARTS_EXTERNALS]
+              : Object.keys(SHARED_EXTERNALS),
             output: {
-              globals: sharedGlobals(),
+              globals: sharedEcharts ? { ...sharedGlobals(), ...echartsGlobals() } : sharedGlobals(),
               assetFileNames: 'chunks/[name][extname]',
             },
           },
@@ -267,6 +421,7 @@ export function nginxUiChunkPlugin(options: NginxUiChunkOptions): Plugin {
         id: options.id,
         name: options.name,
         globalName,
+        sharedEcharts,
       })
     },
   }

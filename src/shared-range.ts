@@ -26,9 +26,9 @@ export function parseSemver(version: string): SemverTriple | null {
 }
 
 /**
- * Range strategy per shared library: vue, vue-router, pinia and antdv-next
- * allow every minor/patch up to (not including) the next major; @vueuse/core
- * has no upper bound.
+ * Range strategy per shared library: vue, vue-router, pinia, antdv-next,
+ * echarts and vue-echarts allow every minor/patch up to (not including) the
+ * next major; @vueuse/core has no upper bound.
  *
  * antdv-next used to be pinned to major.minor. The host upgrades its minor
  * regularly, and every upgrade then refused every plugin bundle built against
@@ -44,6 +44,8 @@ export function rangeForLibrary(pkg: string, version: string): string {
     case 'vue-router':
     case 'pinia':
     case 'antdv-next':
+    case 'echarts':
+    case 'vue-echarts':
       return `>=${floor(parsed)} <${parsed.major + 1}`
     case '@vueuse/core':
     default:
