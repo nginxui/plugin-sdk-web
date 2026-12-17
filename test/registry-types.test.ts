@@ -98,12 +98,17 @@ export { list }
 `)).toEqual([])
   })
 
-  it('the deprecated shared http client still type-checks', () => {
+  it('the removed shared http client is optional', () => {
+    expect(diagnose(`import type { SharedRuntime } from '../src/index'
+declare const shared: SharedRuntime
+const list = shared.http?.get('/dns_credentials')
+export { list }
+`)).toEqual([])
     expect(diagnose(`import type { SharedRuntime } from '../src/index'
 declare const shared: SharedRuntime
 const list = shared.http.get('/dns_credentials')
 export { list }
-`)).toEqual([])
+`)).not.toEqual([])
   })
   it('shared.loadEcharts is optional and resolves with the lent ECharts', () => {
     expect(diagnose(`import type { SharedEcharts, SharedRuntime } from '../src/index'

@@ -84,13 +84,18 @@ describe('without sharedEcharts', () => {
     expect(config.build.rollupOptions.external).toEqual(Object.keys(SHARED_EXTERNALS))
     expect(Object.keys(config.build.rollupOptions.output.globals)).toEqual(Object.keys(SHARED_EXTERNALS))
     expect(config.build.rollupOptions.output.interop).toBeUndefined()
-    expect(plugin.resolveId).toBeUndefined()
     expect(plugin.load).toBeUndefined()
     expect(plugin.outputOptions).toBeUndefined()
   })
 
-  it('the entry has no resolveId hook', () => {
-    expect(nginxUiPlugin({ id: 'com.example.plugin' }).resolveId).toBeUndefined()
+  it('the resolveId hooks leave ECharts alone', () => {
+    const chunk = nginxUiChunkPlugin({ id: 'com.example.plugin', name: 'dashboard', entry: 'src/dashboard.ts' })
+    const entry = nginxUiPlugin({ id: 'com.example.plugin' })
+    for (const plugin of [chunk, entry]) {
+      const resolveId = (plugin.resolveId as unknown as { handler: (this: unknown, s: string) => string | null }).handler
+      expect(resolveId.call({}, 'vue-echarts')).toBeNull()
+      expect(resolveId.call({}, 'echarts')).toBeNull()
+    }
   })
 
   it('the manifest leaves echarts out even when it is installed', () => {

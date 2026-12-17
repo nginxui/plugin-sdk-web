@@ -1,9 +1,9 @@
 /**
  * Vite preset for building an NGINX UI plugin webapp bundle: one IIFE, vue /
  * vue-router / pinia / antdv-next / @antdv-next/icons / @vueuse/core /
- * vue3-gettext / @uozi-admin/request externalized onto window.NginxUI.shared,
- * a single style.css, and a generated manifest.webapp.json next to it. Chunks
- * can opt in to the ECharts the host lends with loadEcharts (sharedEcharts).
+ * vue3-gettext externalized onto window.NginxUI.shared, a single style.css,
+ * and a generated manifest.webapp.json next to it. Chunks can opt in to the
+ * ECharts the host lends with loadEcharts (sharedEcharts).
  *
  * `vite` is a type-only import here: this module runs inside vite.config.ts,
  * which already has vite in scope, so it is a peer dependency, not a bundled one.
@@ -22,8 +22,22 @@ export const SHARED_EXTERNALS: Record<string, string> = {
   '@antdv-next/icons': 'antdvIcons',
   '@vueuse/core': 'vueuse',
   'vue3-gettext': 'gettext',
-  // Deprecated with shared.http: bundles should use registry.coreHttp.
-  '@uozi-admin/request': 'http',
+}
+
+/**
+ * `@uozi-admin/request` used to map onto `window.NginxUI.shared.http`, which
+ * Nginx UI v3.2.0 removed. A bundle that still imports it would read
+ * `undefined` there, so the build refuses the import instead. Every host the
+ * preset supports, v3.0.0 on, hands a bundle `registry.coreHttp` and
+ * `registry.http` in `setup`, which replace it.
+ */
+const REMOVED_SHARED_HTTP_MESSAGE = 'was mapped onto window.NginxUI.shared.http, which Nginx UI v3.2.0 removed. '
+  + 'Call the Nginx UI REST API through registry.coreHttp and declare the core_api permission, '
+  + 'and your plugin\'s own HTTP endpoints through registry.http; both are passed to setup(registry).'
+
+/** True for `@uozi-admin/request` and every subpath of it. */
+function isRemovedSharedHttpImport(id: string): boolean {
+  return /^@uozi-admin\/request(?:\/|$)/.test(id)
 }
 
 /** Libraries the host reports in window.NginxUI.shared.versions, checked at load time. */
@@ -199,19 +213,17 @@ export function nginxUiPlugin(options: NginxUiPluginOptions): Plugin {
     name: 'nginx-ui-plugin-sdk',
     apply: 'build',
 
-    ...(options.sharedEcharts
-      ? {
-          resolveId: {
-            order: 'pre' as const,
-            handler(source: string) {
-              if (isEchartsImport(source)) {
-                this.error(`the entry imports "${source}", but the host lends ECharts only after loadEcharts() resolved. Import it in a chunk built with sharedEcharts and load that chunk after loadEcharts(). ${TYPE_IMPORT_HINT}`)
-              }
-              return null
-            },
-          },
+    resolveId: {
+      order: 'pre' as const,
+      handler(source: string) {
+        if (isRemovedSharedHttpImport(source))
+          this.error(`the entry imports "${source}", which ${REMOVED_SHARED_HTTP_MESSAGE} ${TYPE_IMPORT_HINT}`)
+        if (options.sharedEcharts && isEchartsImport(source)) {
+          this.error(`the entry imports "${source}", but the host lends ECharts only after loadEcharts() resolved. Import it in a chunk built with sharedEcharts and load that chunk after loadEcharts(). ${TYPE_IMPORT_HINT}`)
         }
-      : {}),
+        return null
+      },
+    },
 
     config(config) {
       projectRoot = options.root ?? config.root ?? projectRoot
@@ -363,22 +375,27 @@ export function nginxUiChunkPlugin(options: NginxUiChunkOptions): Plugin {
     // Runs after the css plugin emitted the stylesheet.
     enforce: 'post',
 
+    // Externals never reach resolveId, so this sees `@uozi-admin/request`,
+    // `vue-echarts` and the ECharts imports the host does not lend, e.g. the
+    // full `echarts` build.
+    resolveId: {
+      order: 'pre' as const,
+      handler(source: string) {
+        if (isRemovedSharedHttpImport(source))
+          this.error(`chunk "${options.name}" imports "${source}", which ${REMOVED_SHARED_HTTP_MESSAGE} ${TYPE_IMPORT_HINT}`)
+        if (!sharedEcharts)
+          return null
+        if (source === 'vue-echarts')
+          return VUE_ECHARTS_ID
+        if (isEchartsImport(source)) {
+          this.error(`chunk "${options.name}" imports "${source}", which the host does not share. With sharedEcharts, import only ${Object.keys(SHARED_ECHARTS_MODULES).join(', ')}. ${TYPE_IMPORT_HINT}`)
+        }
+        return null
+      },
+    },
+
     ...(sharedEcharts
       ? {
-          // Externals never reach resolveId, so this sees `vue-echarts` and
-          // the ECharts imports the host does not lend, e.g. the full
-          // `echarts` build.
-          resolveId: {
-            order: 'pre' as const,
-            handler(source: string) {
-              if (source === 'vue-echarts')
-                return VUE_ECHARTS_ID
-              if (isEchartsImport(source)) {
-                this.error(`chunk "${options.name}" imports "${source}", which the host does not share. With sharedEcharts, import only ${Object.keys(SHARED_ECHARTS_MODULES).join(', ')}. ${TYPE_IMPORT_HINT}`)
-              }
-              return null
-            },
-          },
           load: {
             order: 'pre' as const,
             handler(id: string) {
