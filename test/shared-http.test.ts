@@ -87,7 +87,23 @@ describe.each(builders)('@uozi-admin/request with %s', (_name, build) => {
       build: { write: false },
       plugins: [nginxUiChunkPlugin({ id: 'com.example.plugin', name: 'dashboard', entry: 'src/dashboard.ts', root })],
     })
-    await expect(run).rejects.toThrow('chunk "dashboard" imports "@uozi-admin/request"')
+    await expect(run).rejects.toThrow('chunk "dashboard": "src/dashboard.ts" imports "@uozi-admin/request"')
+  })
+
+  it('names the dependency that imports it', async () => {
+    const root = project({
+      'node_modules/@uozi-admin/curd/package.json': JSON.stringify({ name: '@uozi-admin/curd', version: '1.0.0', type: 'module', exports: { '.': './index.js' } }),
+      'node_modules/@uozi-admin/curd/index.js': `import { http } from '@uozi-admin/request'\nexport const list = () => http.get('/x')\n`,
+      'src/main.ts': `import { list } from '@uozi-admin/curd'\nexport const L = list\n`,
+    })
+    const run = build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      build: { write: false },
+      plugins: [nginxUiPlugin({ id: 'com.example.plugin', root })],
+    })
+    await expect(run).rejects.toThrow('"node_modules/@uozi-admin/curd/index.js" imports "@uozi-admin/request"')
   })
 
   it('builds when the import is type-only', async () => {

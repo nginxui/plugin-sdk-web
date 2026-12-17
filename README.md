@@ -39,7 +39,8 @@ importing any of those packages. Call the host
 API through `registry.coreHttp` and declare the `core_api` permission, and
 your plugin's own endpoints through `registry.http`. Nginx UI v3.2.0 removed
 `shared.http`, so it is undefined there and optional in `SharedRuntime`, and
-`registry.coreHttp` rejects every call of a plugin without `core_api`. The
+`registry.coreHttp` rejects the calls of a plugin without `core_api`, except
+`GET /dns_credentials`, which older DNS-01 releases still page through. The
 Vite preset fails the build of a bundle that imports `@uozi-admin/request`,
 which it used to map onto `shared.http`.
 

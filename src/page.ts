@@ -134,8 +134,10 @@ function isTokenReply(data: unknown): data is TokenMessage {
  */
 export function requestToken(): Promise<string> {
   return new Promise((resolve, reject) => {
-    // `window.origin` is "null" only in a sandbox without allow-same-origin,
-    // which is how Nginx UI v3.2.0 and later show a page; they never answer.
+    // An opaque `window.origin` means the page runs in a sandbox without
+    // allow-same-origin, which is how Nginx UI v3.2.0 and later show a page.
+    // No host can answer there: v3.2.0 never replies and v3.0 and v3.1
+    // reply to their own origin, which an opaque page does not have.
     if (window.origin === 'null' || window.parent === window) {
       reject(tokenRemovedError())
       return

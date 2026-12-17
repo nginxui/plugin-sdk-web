@@ -35,6 +35,26 @@ const REMOVED_SHARED_HTTP_MESSAGE = 'was mapped onto window.NginxUI.shared.http,
   + 'Call the Nginx UI REST API through registry.coreHttp and declare the core_api permission, '
   + 'and your plugin\'s own HTTP endpoints through registry.http; both are passed to setup(registry).'
 
+/**
+ * Names the module that imports a refused package, relative to the project
+ * root, so an import from a dependency such as `@uozi-admin/curd` is not
+ * blamed on the plugin's own entry.
+ */
+function describeImporter(importer: string | undefined, root: string): string {
+  if (!importer)
+    return 'the entry'
+  const file = importer.split('?')[0]
+  let base = root
+  try {
+    // Bundlers report real paths, so a root behind a symlink (/var on
+    // macOS) has to be resolved the same way.
+    base = fs.realpathSync(root)
+  }
+  catch {}
+  const relative = path.isAbsolute(file) ? path.relative(base, file) : file
+  return `"${relative.split(path.sep).join('/')}"`
+}
+
 /** True for `@uozi-admin/request` and every subpath of it. */
 function isRemovedSharedHttpImport(id: string): boolean {
   return /^@uozi-admin\/request(?:\/|$)/.test(id)
@@ -215,9 +235,9 @@ export function nginxUiPlugin(options: NginxUiPluginOptions): Plugin {
 
     resolveId: {
       order: 'pre' as const,
-      handler(source: string) {
+      handler(source: string, importer?: string) {
         if (isRemovedSharedHttpImport(source))
-          this.error(`the entry imports "${source}", which ${REMOVED_SHARED_HTTP_MESSAGE} ${TYPE_IMPORT_HINT}`)
+          this.error(`${describeImporter(importer, projectRoot)} imports "${source}", which ${REMOVED_SHARED_HTTP_MESSAGE} ${TYPE_IMPORT_HINT}`)
         if (options.sharedEcharts && isEchartsImport(source)) {
           this.error(`the entry imports "${source}", but the host lends ECharts only after loadEcharts() resolved. Import it in a chunk built with sharedEcharts and load that chunk after loadEcharts(). ${TYPE_IMPORT_HINT}`)
         }
@@ -380,9 +400,9 @@ export function nginxUiChunkPlugin(options: NginxUiChunkOptions): Plugin {
     // full `echarts` build.
     resolveId: {
       order: 'pre' as const,
-      handler(source: string) {
+      handler(source: string, importer?: string) {
         if (isRemovedSharedHttpImport(source))
-          this.error(`chunk "${options.name}" imports "${source}", which ${REMOVED_SHARED_HTTP_MESSAGE} ${TYPE_IMPORT_HINT}`)
+          this.error(`chunk "${options.name}": ${describeImporter(importer, projectRoot)} imports "${source}", which ${REMOVED_SHARED_HTTP_MESSAGE} ${TYPE_IMPORT_HINT}`)
         if (!sharedEcharts)
           return null
         if (source === 'vue-echarts')
