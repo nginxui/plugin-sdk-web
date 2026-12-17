@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-Requires Nginx UI v3.2.0 or later for zero-build iframe pages
-(`@nginxui/plugin-sdk/page`).
+`request()` in `@nginxui/plugin-sdk/page` requires Nginx UI v3.2.0 or later.
+The theme helpers keep working on earlier versions.
 
 ### Breaking
 

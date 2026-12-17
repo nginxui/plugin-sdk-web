@@ -341,7 +341,8 @@ types, install `echarts` as a dev dependency and cast `core` to
 ## `@nginxui/plugin-sdk/page` — zero-build iframe pages
 
 For a `webapp.pages` entry (a static HTML page with no build step), served
-inside the host's iframe wrapper. Requires Nginx UI v3.2.0 or later:
+inside the host's iframe wrapper. `request()` needs Nginx UI v3.2.0 or later;
+the theme helpers work on earlier versions too:
 
 ```html
 <script type="module">
@@ -392,7 +393,7 @@ answered:
 | `reason` | When |
 | --- | --- |
 | `host` | The host replied `ok: false`: a non-2xx status (with the plugin's error body in `data`), a network error with no response (no `status`), a refused path or method, the plugin is not loaded, or a redirect that left the plugin's endpoints. `message` is the host's `error` text. |
-| `timeout` | No reply within `timeout`. An Nginx UI older than v3.2.0 does not know `nginx-ui:http` and never replies. |
+| `timeout` | No reply within `timeout`. An Nginx UI older than v3.2.0 does not know `nginx-ui:http` and never replies. A timeout does not cancel the request: the host may still forward it, so a timed out `POST` may have succeeded. |
 | `send` | The message could not be posted: the page is not in a frame, the options are invalid, or `body` cannot be cloned. |
 
 ```js

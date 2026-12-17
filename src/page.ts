@@ -170,7 +170,7 @@ export function request<T = unknown>(path: string, options?: RequestOptions): Pr
     if (timeout > 0) {
       timer = setTimeout(() => {
         settle()
-        reject(new PageHttpError(`No reply to ${method} ${path} within ${timeout} ms; nginx-ui:http needs Nginx UI v3.2.0 or later.`, 'timeout'))
+        reject(new PageHttpError(`No reply to ${method} ${path.split('?')[0]} within ${timeout} ms. The host may still be handling it; hosts older than Nginx UI v3.2.0 never reply.`, 'timeout'))
       }, Math.min(timeout, MAX_TIMEOUT))
     }
 

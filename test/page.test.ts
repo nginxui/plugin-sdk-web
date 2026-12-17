@@ -170,10 +170,11 @@ describe('request', () => {
   })
 
   it('rejects with a timeout when the host never answers', async () => {
-    const error = await request('/slow', { timeout: 20 }).catch(e => e)
+    const error = await request('/slow?secret=1', { timeout: 20 }).catch(e => e)
     expect(error).toBeInstanceOf(PageHttpError)
     expect(error.reason).toBe('timeout')
     expect(error.message).toContain('v3.2.0')
+    expect(error.message).not.toContain('secret')
     expect(host.listenerCount()).toBe(0)
   })
 
