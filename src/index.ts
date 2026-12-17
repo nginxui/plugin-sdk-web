@@ -301,11 +301,12 @@ export interface SharedRuntime {
   vueuse: unknown
   gettext: unknown
   /**
-   * @deprecated The host API client. Use `registry.coreHttp` and declare the
-   * `core_api` permission instead: the host logs a deprecation warning on its
-   * first use and will stop publishing it in a later release.
+   * @deprecated The host API client of Nginx UI before v3.2.0, which logs a
+   * deprecation warning on its first use. Nginx UI v3.2.0 removed it, so it
+   * is undefined there. Use `registry.coreHttp` and declare the `core_api`
+   * permission instead.
    */
-  http: CoreHttpClient
+  http?: CoreHttpClient
   /** Resolved versions of the shared libraries, keyed by package name. */
   versions: Record<string, string>
   /**

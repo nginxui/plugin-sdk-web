@@ -36,11 +36,13 @@ registerPlugin('io.github.example.myplugin', plugin)
 antdvNext, antdvIcons, vueuse, gettext, the `versions` map, the `ui`
 helpers and, on Nginx UI v3.2.0 or later, `loadEcharts`), typed but without
 importing any of those packages. Call the host
-API through `registry.coreHttp` and declare the `core_api` permission.
-`shared.http` (and importing `@uozi-admin/request`, which the Vite preset maps
-onto it) is deprecated: the host logs a warning on its first use and will
-remove it, together with `coreHttp` for plugins without `core_api`, in a later
-release.
+API through `registry.coreHttp` and declare the `core_api` permission, and
+your plugin's own endpoints through `registry.http`. Nginx UI v3.2.0 removed
+`shared.http`, so it is undefined there and optional in `SharedRuntime`, and
+`registry.coreHttp` rejects the calls of a plugin without `core_api`, except
+`GET /dns_credentials`, which older DNS-01 releases still page through. The
+Vite preset fails the build of a bundle that imports `@uozi-admin/request`,
+which it used to map onto `shared.http`.
 
 `shared.ui` holds host helpers that need no permission. Each member is
 optional, because older hosts lack it, so check it before use:
@@ -174,8 +176,12 @@ export default defineNginxUiPluginConfig({ id: 'io.github.example.myplugin' })
 `bun run build` (i.e. `vite build`) with this plugin produces:
 
 * `dist/main.js` — one IIFE, `vue`, `vue-router`, `pinia`, `antdv-next`,
-  `@antdv-next/icons`, `@vueuse/core`, `vue3-gettext` and the deprecated
-  `@uozi-admin/request` externalized onto `window.NginxUI.shared.*`.
+  `@antdv-next/icons`, `@vueuse/core` and `vue3-gettext` externalized onto
+  `window.NginxUI.shared.*`. Importing `@uozi-admin/request` fails the
+  build: it was `window.NginxUI.shared.http`, which Nginx UI v3.2.0 removed.
+  Use `registry.coreHttp` (with the `core_api` permission) for the Nginx UI
+  REST API and `registry.http` for your plugin's own endpoints; a type-only
+  import written as `import type` still builds.
 * `dist/style.css` — extracted styles, always under this fixed name.
 * `dist/manifest.webapp.json` — the fragment your plugin.json generator
   merges into `webapp`:
@@ -341,31 +347,100 @@ types, install `echarts` as a dev dependency and cast `core` to
 ## `@nginxui/plugin-sdk/page` — zero-build iframe pages
 
 For a `webapp.pages` entry (a static HTML page with no build step), served
-inside the host's iframe wrapper:
+inside the host's iframe wrapper. `request()` needs Nginx UI v3.2.0 or later
+and `@nginxui/plugin-sdk` 0.2.0 or later; the theme helpers work on every
+Nginx UI 3.x:
 
 ```html
 <script type="module">
-  import { requestToken, watchTheme } from 'https://esm.sh/@nginxui/plugin-sdk/page'
+  import { request, requestTheme, watchTheme } from 'https://esm.sh/@nginxui/plugin-sdk@0.2.0/page'
 
-  const token = await requestToken()
+  await requestTheme()
   watchTheme(theme => console.log('host theme is now', theme))
+
+  const { data } = await request('/status?verbose=1')
+  await request('/settings', { method: 'PUT', body: { interval: 30 } })
 </script>
 ```
 
 | Export | Behavior |
 | --- | --- |
-| `requestToken()` | Sends `{ type: 'nginx-ui:token' }` to `window.parent`, resolves with the auth token. |
+| `request(path, options?)` | Calls an HTTP endpoint of the plugin that owns the page through the host's `nginx-ui:http` bridge. Resolves with `{ status, data }` for a 2xx answer, rejects with a `PageHttpError` otherwise. |
 | `requestTheme()` | Sends `{ type: 'nginx-ui:theme' }`, resolves with `'light' \| 'dark'` and sets `data-theme` on `<html>`. |
 | `watchTheme(onChange?)` | Applies every unsolicited theme push the host sends afterwards. Returns an unsubscribe function. |
+| `requestToken()` | **Deprecated.** Resolves with the session token on Nginx UI v3.0 and v3.1. Nginx UI v3.2.0 removed the `nginx-ui:token` message, so in its sandbox this rejects at once, and elsewhere it rejects when no answer arrives within 3 seconds. Use `request()`. |
 
-The built file is `dist/page.js`, kept under 2 KB with no dependencies.
+Since v3.2.0 a static page runs in a `sandbox="allow-scripts"` frame with an
+opaque origin: it cannot read host storage or cookies and never holds a
+session token. The page URL still has the host's origin, because the host
+loads it from a relative path, so the helpers post to `window.parent` with the
+target `location.origin` and accept only messages whose `event.source` is the
+parent and whose `event.origin` is that origin. A foreign site that frames the
+page receives nothing, and `request()` then times out.
+
+Pin the version in the import URL, as above. An unpinned
+`https://esm.sh/@nginxui/plugin-sdk/page` follows every release, so a page
+already shipped could change behavior without a new release of the plugin.
+Raise the pinned version when you release the plugin, after checking it
+against the oldest Nginx UI you support (`min_nginx_ui_version`).
+
+### `request()`
+
+`path` starts with exactly one `/`, is resolved below
+`/api/plugins/<plugin id>/http/` and may carry a query string. Encode
+segments with `encodeURIComponent`. The host refuses encoded separators and
+dot segments in the path part, a raw `#`, and paths over 2048 characters; see
+[Static Pages](https://github.com/0xJacky/nginx-ui/blob/dev/docs/plugin/pages.md#path-and-method-rules)
+for every rule. The host adds the authentication headers, so a page cannot set
+headers of its own, and bodies are JSON or text, never binary.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `method` | `GET` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`. |
+| `body` | none | Request body: a JSON value or a string. Binary values such as `Blob` or `ArrayBuffer` are not supported. |
+| `timeout` | `30000` | Milliseconds to wait for the reply; `0` waits forever, and values above 2147483647 are capped there. The host sets no deadline of its own. |
+
+A `PageHttpError` carries `reason`, plus `status` and `data` when the plugin
+answered:
+
+| `reason` | When |
+| --- | --- |
+| `host` | The host replied `ok: false`: a non-2xx status (with the plugin's error body in `data`), a network error with no response (no `status`), a refused path or method, the plugin is not loaded, or a redirect that left the plugin's endpoints. `message` is the host's `error` text. |
+| `timeout` | No reply within `timeout`. An Nginx UI older than v3.2.0 does not know `nginx-ui:http` and never replies. A timeout does not cancel the request: the host may still forward it, so a timed out `POST` may have succeeded. |
+| `send` | The message could not be posted: the page is not in a frame, the options are invalid, or `body` cannot be cloned. |
+
+```js
+try {
+  await request('/jobs', { method: 'POST', body: { name: 'reindex' } })
+}
+catch (error) {
+  if (error.status === 409)
+    showBusy(error.data)
+  else
+    throw error
+}
+```
+
+### Migrating from `requestToken()`
+
+Nginx UI v3.2.0 removed the `nginx-ui:token` message, so `requestToken()`
+rejects there instead of waiting forever; on v3.0 and v3.1 it still resolves
+with the token. Replace each `fetch` that sent the token to
+`/api/plugins/<plugin id>/http/...` with `request()` and the path below that
+prefix. A page that called the Nginx UI REST API with the token has to get
+that data from an HTTP endpoint of its own plugin instead. Set
+`min_nginx_ui_version` to `3.2.0` in `plugin.json` and raise the plugin's
+major version.
+
+The built file is `dist/page.js`, about 2.9 KB (1.3 KB gzipped) with no
+dependencies.
 
 ## Development
 
 ```bash
 bun install
 bun run build      # emits dist/index.js, dist/vite.js, dist/page.js and .d.ts files
-bun test           # unit tests for the semver ranges, chunks and shared ECharts builds
+bun test           # unit tests for the semver ranges, chunks, shared ECharts builds, the refused @uozi-admin/request and the page bridge
 bun run typecheck
 ```
 
