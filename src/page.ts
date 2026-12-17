@@ -70,6 +70,8 @@ export class PageHttpError extends Error {
 
 interface ThemeMessage { type: 'nginx-ui:theme', theme?: Theme }
 
+interface TokenMessage { type: 'nginx-ui:token', token: string }
+
 interface HttpReply {
   type: 'nginx-ui:http'
   id: string
@@ -106,18 +108,67 @@ function isHttpReply(data: unknown, id: string): data is HttpReply {
   return !!message && message.type === 'nginx-ui:http' && message.id === id && typeof message.ok === 'boolean'
 }
 
+const TOKEN_TIMEOUT = 3000
+
+function tokenRemovedError(): Error {
+  return new Error(
+    '[nginx-ui-plugin-sdk] requestToken() is no longer supported: Nginx UI v3.2.0 removed the nginx-ui:token message. '
+    + 'Call your plugin\'s HTTP endpoints with request() from @nginxui/plugin-sdk/page instead.',
+  )
+}
+
+function isTokenReply(data: unknown): data is TokenMessage {
+  const message = data as TokenMessage | null
+  return !!message && message.type === 'nginx-ui:token' && typeof message.token === 'string'
+}
+
 /**
+ * Asks Nginx UI v3.0 or v3.1 for the session token.
+ *
  * @deprecated Nginx UI v3.2.0 removed the `nginx-ui:token` message: a
  * sandboxed page never receives a session token. Call the plugin's HTTP
  * endpoints with `request()` instead, which lets the host authenticate them.
- * This function now rejects at once instead of waiting for a reply that never
- * comes.
+ * In the v3.2.0 sandbox the page's own origin is opaque, and this rejects at
+ * once without asking. Elsewhere it still asks, for hosts that answer, and
+ * rejects with the same error when no answer arrives within 3 seconds.
  */
 export function requestToken(): Promise<string> {
-  return Promise.reject(new Error(
-    '[nginx-ui-plugin-sdk] requestToken() is no longer supported: Nginx UI v3.2.0 removed the nginx-ui:token message. '
-    + 'Call your plugin\'s HTTP endpoints with request() from @nginxui/plugin-sdk/page instead.',
-  ))
+  return new Promise((resolve, reject) => {
+    // `window.origin` is "null" only in a sandbox without allow-same-origin,
+    // which is how Nginx UI v3.2.0 and later show a page; they never answer.
+    if (window.origin === 'null' || window.parent === window) {
+      reject(tokenRemovedError())
+      return
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    function settle() {
+      window.removeEventListener('message', onMessage)
+      clearTimeout(timer)
+    }
+
+    function onMessage(event: MessageEvent) {
+      if (!fromParent(event) || !isTokenReply(event.data))
+        return
+      settle()
+      resolve(event.data.token)
+    }
+
+    window.addEventListener('message', onMessage)
+    timer = setTimeout(() => {
+      settle()
+      reject(tokenRemovedError())
+    }, TOKEN_TIMEOUT)
+
+    try {
+      postToParent({ type: 'nginx-ui:token' })
+    }
+    catch (error) {
+      settle()
+      reject(error instanceof Error ? error : new Error(String(error)))
+    }
+  })
 }
 
 let lastId = 0

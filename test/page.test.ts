@@ -23,7 +23,7 @@ let dataTheme: string | undefined
  * Stands in for the page's window and the Nginx UI frame around it, so the
  * host side of IframePage.vue can be played by each test.
  */
-function installWindow(options: { framed?: boolean } = {}) {
+function installWindow(options: { framed?: boolean, sandboxed?: boolean } = {}) {
   const listeners = new Set<Listener>()
   const posted: FakeHost['posted'] = []
   parentWindow = {
@@ -42,6 +42,8 @@ function installWindow(options: { framed?: boolean } = {}) {
     },
   }
   pageWindow.parent = options.framed === false ? pageWindow : parentWindow
+  // Nginx UI v3.2.0 shows the page in a sandbox without allow-same-origin.
+  pageWindow.origin = options.sandboxed === false ? HOST_ORIGIN : 'null'
   globalScope.window = pageWindow
   // The sandboxed page's URL keeps the host origin; only self.origin is opaque.
   globalScope.location = { origin: HOST_ORIGIN }
@@ -80,11 +82,48 @@ afterEach(() => {
 })
 
 describe('requestToken', () => {
-  it('rejects at once without posting the removed token message', async () => {
+  it('rejects at once in the v3.2.0 sandbox without posting the removed token message', async () => {
     await expect(requestToken()).rejects.toThrow('nginx-ui:token')
     await expect(requestToken()).rejects.toThrow('request()')
     expect(host.posted).toEqual([])
     expect(host.listenerCount()).toBe(0)
+  })
+
+  it('rejects at once outside a frame', async () => {
+    installWindow({ framed: false, sandboxed: false })
+    await expect(requestToken()).rejects.toThrow('nginx-ui:token')
+    expect(host.posted).toEqual([])
+  })
+
+  it('still gets the token from a host that answers, like Nginx UI v3.1', async () => {
+    installWindow({ sandboxed: false })
+    const pending = requestToken()
+    expect(host.posted).toEqual([{ message: { type: 'nginx-ui:token' }, target: HOST_ORIGIN }])
+    host.deliver({ type: 'nginx-ui:token', token: 'forged' }, {}, HOST_ORIGIN)
+    host.deliver({ type: 'nginx-ui:token', token: 'forged' }, parentWindow, 'https://evil.example')
+    host.deliver({ type: 'nginx-ui:token', token: 42 })
+    host.deliver({ type: 'nginx-ui:token', token: 'session' })
+    expect(await pending).toBe('session')
+    expect(host.listenerCount()).toBe(0)
+  })
+
+  it('rejects with the removal error when an unsandboxed page gets no answer', async () => {
+    installWindow({ sandboxed: false })
+    const realSetTimeout = globalThis.setTimeout
+    const delays: number[] = []
+    globalThis.setTimeout = ((callback: () => void, delay: number) => {
+      delays.push(delay)
+      return realSetTimeout(callback, 0)
+    }) as typeof setTimeout
+    try {
+      const error = await requestToken().catch(e => e)
+      expect(error.message).toContain('Nginx UI v3.2.0 removed the nginx-ui:token message')
+      expect(delays).toEqual([3000])
+      expect(host.listenerCount()).toBe(0)
+    }
+    finally {
+      globalThis.setTimeout = realSetTimeout
+    }
   })
 })
 
