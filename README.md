@@ -298,8 +298,12 @@ so, and `loadChunk` rejects. Rules the preset enforces or relies on:
   type-only import has to be written as `import type`, or it may reach the
   bundler and fail the build too.
 * The host shares only the charts, components and renderers it draws with
-  itself, listed by the `SharedEchartsChart`, `SharedEchartsComponent` and
-  `SharedEchartsRenderer` types, and a later version may change that list.
+  itself, plus `PieChart` for plugin dashboards. On Nginx UI v3.2.0 these are
+  `BarChart`, `GaugeChart`, `LineChart`, `MapChart` and `PieChart`, with
+  `GridComponent`, `LegendComponent`, `TitleComponent`, `TooltipComponent`,
+  `VisualMapComponent` and `CanvasRenderer`, listed by the
+  `SharedEchartsChart`, `SharedEchartsComponent` and `SharedEchartsRenderer`
+  types, and a later version may change that list.
   The build does not check named imports: one the host does not share is
   `undefined` at runtime, and `use` throws on it. A plugin that needs another
   one ships a complete ECharts and vue-echarts of its own instead and leaves
