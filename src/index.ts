@@ -257,10 +257,11 @@ export interface SharedEchartsCore {
 
 /**
  * The chart types, components and renderers the host shares today: the ones
- * it draws its own charts with. A later host may change these lists, so a
- * member can be missing at runtime. Mirrors app/src/plugin/echartsModules.ts.
+ * it draws its own charts with, plus PieChart, which it shares for plugin
+ * dashboards. A later host may change these lists, so a member can be missing
+ * at runtime. Mirrors app/src/plugin/echartsModules.ts.
  */
-export type SharedEchartsChart = 'BarChart' | 'GaugeChart' | 'LineChart' | 'MapChart'
+export type SharedEchartsChart = 'BarChart' | 'GaugeChart' | 'LineChart' | 'MapChart' | 'PieChart'
 export type SharedEchartsComponent = 'GridComponent' | 'LegendComponent' | 'TitleComponent' | 'TooltipComponent' | 'VisualMapComponent'
 export type SharedEchartsRenderer = 'CanvasRenderer'
 
@@ -270,8 +271,8 @@ export type SharedEchartsModules<Name extends string> = Readonly<Partial<Record<
 /**
  * What `loadEcharts()` resolves with: the modular ECharts build and
  * vue-echarts the host draws its own charts with. `charts`, `components` and
- * `renderers` hold only what the host registers itself, and a later host may
- * change that list, so check a member before passing it to `core.use`.
+ * `renderers` hold only what the host registers itself, plus PieChart, and a
+ * later host may change that list, so check a member before passing it to `core.use`.
  */
 export interface SharedEcharts {
   /** `echarts/core`. */

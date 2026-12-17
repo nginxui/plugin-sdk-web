@@ -136,10 +136,12 @@ export { pending }
     expect(diagnose(`import type { SharedEcharts, SharedEchartsChart } from '../src/index'
 declare const echarts: SharedEcharts
 const name: SharedEchartsChart = 'LineChart'
+const pieName: SharedEchartsChart = 'PieChart'
 const line: unknown = echarts.charts[name]
-const other: unknown = echarts.charts.PieChart
+const pie: unknown = echarts.charts[pieName]
+const other: unknown = echarts.charts.ScatterChart
 echarts.core.registerMap('com.example.plugin.world', {})
-export { line, other }
+export { line, pie, other }
 `)).toEqual([])
     expect(diagnose(`import type { SharedEchartsChart } from '../src/index'
 const name: SharedEchartsChart = 'NotAChart'
