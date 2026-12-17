@@ -1,0 +1,219 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { PageHttpError, request, requestTheme, requestToken, watchTheme } from '../src/page'
+
+type Listener = (event: { data: unknown, source: unknown }) => void
+
+interface FakeHost {
+  /** Messages the page posted to its parent, with their target origin. */
+  posted: { message: any, target: string }[]
+  /** Delivers a message to the page as if `source` posted it. */
+  deliver: (data: unknown, source?: unknown) => void
+  listenerCount: () => number
+}
+
+const globalScope = globalThis as unknown as { window?: unknown, document?: unknown }
+
+let host: FakeHost
+let parentWindow: { postMessage: (message: unknown, target: string) => void }
+let dataTheme: string | undefined
+
+/**
+ * Stands in for the page's window and the Nginx UI frame around it, so the
+ * host side of IframePage.vue can be played by each test.
+ */
+function installWindow(options: { framed?: boolean } = {}) {
+  const listeners = new Set<Listener>()
+  const posted: FakeHost['posted'] = []
+  parentWindow = {
+    postMessage(message, target) {
+      posted.push({ message: structuredClone(message), target })
+    },
+  }
+  const pageWindow: Record<string, unknown> = {
+    addEventListener: (type: string, listener: Listener) => {
+      if (type === 'message')
+        listeners.add(listener)
+    },
+    removeEventListener: (type: string, listener: Listener) => {
+      if (type === 'message')
+        listeners.delete(listener)
+    },
+  }
+  pageWindow.parent = options.framed === false ? pageWindow : parentWindow
+  globalScope.window = pageWindow
+  dataTheme = undefined
+  globalScope.document = {
+    documentElement: {
+      setAttribute: (name: string, value: string) => {
+        if (name === 'data-theme')
+          dataTheme = value
+      },
+    },
+  }
+  host = {
+    posted,
+    deliver: (data, source = parentWindow) => {
+      for (const listener of [...listeners])
+        listener({ data, source })
+    },
+    listenerCount: () => listeners.size,
+  }
+}
+
+/** The last `nginx-ui:http` request the page posted. */
+function lastHttpRequest() {
+  const sent = host.posted.at(-1)
+  expect(sent?.message.type).toBe('nginx-ui:http')
+  return sent!.message as { type: string, id: string, method: string, path: string, body?: unknown }
+}
+
+beforeEach(() => installWindow())
+
+afterEach(() => {
+  delete globalScope.window
+  delete globalScope.document
+})
+
+describe('requestToken', () => {
+  it('rejects at once without posting the removed token message', async () => {
+    await expect(requestToken()).rejects.toThrow('nginx-ui:token')
+    await expect(requestToken()).rejects.toThrow('request()')
+    expect(host.posted).toEqual([])
+    expect(host.listenerCount()).toBe(0)
+  })
+})
+
+describe('request', () => {
+  it('posts the nginx-ui:http message to the parent with target *', () => {
+    void request('/status?verbose=1', { method: 'POST', body: { a: 1 } }).catch(() => {})
+    const sent = host.posted[0]
+    expect(sent.target).toBe('*')
+    expect(sent.message).toEqual({
+      type: 'nginx-ui:http',
+      id: sent.message.id,
+      method: 'POST',
+      path: '/status?verbose=1',
+      body: { a: 1 },
+    })
+    expect(typeof sent.message.id).toBe('string')
+    expect(sent.message.id.length).toBeLessThanOrEqual(64)
+  })
+
+  it('defaults to GET and upper-cases the method', () => {
+    void request('/a').catch(() => {})
+    expect(lastHttpRequest().method).toBe('GET')
+    void request('/b', { method: 'delete' as never }).catch(() => {})
+    expect(lastHttpRequest().method).toBe('DELETE')
+  })
+
+  it('resolves with the status and data of an ok reply', async () => {
+    const pending = request<{ healthy: boolean }>('/status')
+    const { id } = lastHttpRequest()
+    host.deliver({ type: 'nginx-ui:http', id, ok: true, status: 200, data: { healthy: true } })
+    expect(await pending).toEqual({ status: 200, data: { healthy: true } })
+    expect(host.listenerCount()).toBe(0)
+  })
+
+  it('rejects with the host error, status and body of a failed reply', async () => {
+    const pending = request('/missing')
+    const { id } = lastHttpRequest()
+    host.deliver({ type: 'nginx-ui:http', id, ok: false, status: 404, data: { message: 'nope' }, error: 'Request failed with status code 404' })
+    const error = await pending.catch(e => e)
+    expect(error).toBeInstanceOf(PageHttpError)
+    expect(error.message).toBe('Request failed with status code 404')
+    expect(error.reason).toBe('host')
+    expect(error.status).toBe(404)
+    expect(error.data).toEqual({ message: 'nope' })
+  })
+
+  it('rejects on a refusal that carries neither status nor data', async () => {
+    const pending = request('/../escape')
+    const { id } = lastHttpRequest()
+    host.deliver({ type: 'nginx-ui:http', id, ok: false, error: 'The path is outside the plugin HTTP endpoints.' })
+    const error = await pending.catch(e => e)
+    expect(error.message).toBe('The path is outside the plugin HTTP endpoints.')
+    expect(error.status).toBeUndefined()
+  })
+
+  it('correlates concurrent replies by id, in any order', async () => {
+    const first = request('/first')
+    const firstId = lastHttpRequest().id
+    const second = request('/second')
+    const secondId = lastHttpRequest().id
+    expect(firstId).not.toBe(secondId)
+
+    host.deliver({ type: 'nginx-ui:http', id: secondId, ok: true, status: 201, data: 'second' })
+    host.deliver({ type: 'nginx-ui:http', id: firstId, ok: true, status: 200, data: 'first' })
+
+    expect(await first).toEqual({ status: 200, data: 'first' })
+    expect(await second).toEqual({ status: 201, data: 'second' })
+  })
+
+  it('ignores replies from other windows, other ids and other types', async () => {
+    const pending = request('/status', { timeout: 0 })
+    const { id } = lastHttpRequest()
+    host.deliver({ type: 'nginx-ui:http', id, ok: true, status: 200, data: 'forged' }, {})
+    host.deliver({ type: 'nginx-ui:http', id: `${id}x`, ok: true, status: 200, data: 'other' })
+    host.deliver({ type: 'nginx-ui:theme', id, ok: true, theme: 'dark' })
+    host.deliver({ type: 'nginx-ui:http', id, method: 'GET', path: '/status' })
+    host.deliver(null)
+    expect(host.listenerCount()).toBe(1)
+
+    host.deliver({ type: 'nginx-ui:http', id, ok: true, status: 200, data: 'real' })
+    expect(await pending).toEqual({ status: 200, data: 'real' })
+  })
+
+  it('rejects with a timeout when the host never answers', async () => {
+    const error = await request('/slow', { timeout: 20 }).catch(e => e)
+    expect(error).toBeInstanceOf(PageHttpError)
+    expect(error.reason).toBe('timeout')
+    expect(error.message).toContain('v3.2.0')
+    expect(host.listenerCount()).toBe(0)
+  })
+
+  it('ignores a reply that arrives after the timeout', async () => {
+    const pending = request('/slow', { timeout: 10 })
+    const { id } = lastHttpRequest()
+    await expect(pending).rejects.toThrow('No reply')
+    host.deliver({ type: 'nginx-ui:http', id, ok: true, status: 200, data: 'late' })
+    expect(host.listenerCount()).toBe(0)
+  })
+
+  it('rejects when the body cannot be posted', async () => {
+    const error = await request('/x', { method: 'POST', body: { fn: () => {} } }).catch(e => e)
+    expect(error).toBeInstanceOf(PageHttpError)
+    expect(error.reason).toBe('send')
+    expect(host.listenerCount()).toBe(0)
+  })
+
+  it('rejects outside a frame instead of messaging itself', async () => {
+    installWindow({ framed: false })
+    const error = await request('/x').catch(e => e)
+    expect(error).toBeInstanceOf(PageHttpError)
+    expect(error.reason).toBe('send')
+    expect(host.listenerCount()).toBe(0)
+  })
+})
+
+describe('theme', () => {
+  it('requestTheme posts with target * and applies the parent reply', async () => {
+    const pending = requestTheme()
+    expect(host.posted).toEqual([{ message: { type: 'nginx-ui:theme' }, target: '*' }])
+    host.deliver({ type: 'nginx-ui:theme', theme: 'light' }, {})
+    host.deliver({ type: 'nginx-ui:theme', theme: 'dark' })
+    expect(await pending).toBe('dark')
+    expect(dataTheme).toBe('dark')
+  })
+
+  it('watchTheme follows pushes from the parent only', () => {
+    const seen: string[] = []
+    const stop = watchTheme(theme => seen.push(theme))
+    host.deliver({ type: 'nginx-ui:theme', theme: 'dark' })
+    host.deliver({ type: 'nginx-ui:theme', theme: 'light' }, {})
+    host.deliver({ type: 'nginx-ui:theme', theme: 'blue' })
+    stop()
+    host.deliver({ type: 'nginx-ui:theme', theme: 'light' })
+    expect(seen).toEqual(['dark'])
+    expect(dataTheme).toBe('dark')
+  })
+})

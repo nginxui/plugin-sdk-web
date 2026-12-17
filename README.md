@@ -341,31 +341,88 @@ types, install `echarts` as a dev dependency and cast `core` to
 ## `@nginxui/plugin-sdk/page` — zero-build iframe pages
 
 For a `webapp.pages` entry (a static HTML page with no build step), served
-inside the host's iframe wrapper:
+inside the host's iframe wrapper. Requires Nginx UI v3.2.0 or later:
 
 ```html
 <script type="module">
-  import { requestToken, watchTheme } from 'https://esm.sh/@nginxui/plugin-sdk/page'
+  import { request, requestTheme, watchTheme } from 'https://esm.sh/@nginxui/plugin-sdk/page'
 
-  const token = await requestToken()
+  await requestTheme()
   watchTheme(theme => console.log('host theme is now', theme))
+
+  const { data } = await request('/status?verbose=1')
+  await request('/settings', { method: 'PUT', body: { interval: 30 } })
 </script>
 ```
 
 | Export | Behavior |
 | --- | --- |
-| `requestToken()` | Sends `{ type: 'nginx-ui:token' }` to `window.parent`, resolves with the auth token. |
+| `request(path, options?)` | Calls an HTTP endpoint of the plugin that owns the page through the host's `nginx-ui:http` bridge. Resolves with `{ status, data }` for a 2xx answer, rejects with a `PageHttpError` otherwise. |
 | `requestTheme()` | Sends `{ type: 'nginx-ui:theme' }`, resolves with `'light' \| 'dark'` and sets `data-theme` on `<html>`. |
 | `watchTheme(onChange?)` | Applies every unsolicited theme push the host sends afterwards. Returns an unsubscribe function. |
+| `requestToken()` | **Deprecated.** Rejects at once: Nginx UI v3.2.0 removed the `nginx-ui:token` message. Use `request()`. |
 
-The built file is `dist/page.js`, kept under 2 KB with no dependencies.
+Since v3.2.0 a static page runs in a `sandbox="allow-scripts"` frame with an
+opaque origin: it cannot read host storage or cookies and never holds a
+session token. Every helper posts to `window.parent` with the target `*` and
+accepts only messages whose `event.source` is the parent.
+
+### `request()`
+
+`path` starts with exactly one `/`, is resolved below
+`/api/plugins/<plugin id>/http/` and may carry a query string. Encode
+segments with `encodeURIComponent`. The host refuses encoded separators and
+dot segments in the path part, a raw `#`, and paths over 2048 characters; see
+[Static Pages](https://github.com/0xJacky/nginx-ui/blob/dev/docs/plugin/pages.md#path-and-method-rules)
+for every rule. The host adds the authentication headers, so a page cannot set
+headers of its own, and bodies are JSON or text, never binary.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `method` | `GET` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`. |
+| `body` | none | Request body, sent as JSON (objects) or text (strings). |
+| `timeout` | `30000` | Milliseconds to wait for the reply; `0` waits forever. The host sets no deadline of its own. |
+
+A `PageHttpError` carries `reason`, plus `status` and `data` when the plugin
+answered:
+
+| `reason` | When |
+| --- | --- |
+| `host` | The host replied `ok: false`: a non-2xx status (with the plugin's error body in `data`), a refused path or method, the plugin is not loaded, or a redirect that left the plugin's endpoints. `message` is the host's `error` text. |
+| `timeout` | No reply within `timeout`. An Nginx UI older than v3.2.0 does not know `nginx-ui:http` and never replies. |
+| `send` | The message could not be posted: the page is not in a frame, or `body` cannot be cloned. |
+
+```js
+try {
+  await request('/jobs', { method: 'POST', body: { name: 'reindex' } })
+}
+catch (error) {
+  if (error.status === 409)
+    showBusy(error.data)
+  else
+    throw error
+}
+```
+
+### Migrating from `requestToken()`
+
+Nginx UI v3.2.0 removed the `nginx-ui:token` message, so `requestToken()`
+rejects instead of waiting forever. Replace each `fetch` that sent the token to
+`/api/plugins/<plugin id>/http/...` with `request()` and the path below that
+prefix. A page that called the Nginx UI REST API with the token has to get
+that data from an HTTP endpoint of its own plugin instead. Set
+`min_nginx_ui_version` to `3.2.0` in `plugin.json` and raise the plugin's
+major version.
+
+The built file is `dist/page.js`, about 2 KB (1 KB gzipped) with no
+dependencies.
 
 ## Development
 
 ```bash
 bun install
 bun run build      # emits dist/index.js, dist/vite.js, dist/page.js and .d.ts files
-bun test           # unit tests for the semver ranges, chunks and shared ECharts builds
+bun test           # unit tests for the semver ranges, chunks, shared ECharts builds and the page bridge
 bun run typecheck
 ```
 
